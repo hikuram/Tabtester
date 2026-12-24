@@ -5,7 +5,7 @@ import importlib.metadata
 import torch
 
 
-for package in ("torch", "tabicl", "tabfm", "streamlit"):
+for package in ("torch", "structured-data-models", "tabicl", "tabfm", "streamlit"):
     try:
         version = importlib.metadata.version(package)
     except importlib.metadata.PackageNotFoundError:

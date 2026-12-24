@@ -4,7 +4,11 @@ import hashlib
 import importlib.metadata
 import io
 import os
+import platform
+import sys
 import time
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 import altair as alt
@@ -20,8 +24,10 @@ from tabtester.backends import (
     available_model_names,
     foundation_model_names,
     make_backend,
+    model_supports_task,
     registered_model_names,
 )
+from tabtester.export import build_benchmark_zip, run_settings_frame
 from tabtester.plotting import plot_classification, plot_regression
 from tabtester.recommendation import (
     GOAL_TYPES,
@@ -39,7 +45,7 @@ from tabtester.utils import (
     align_feature_columns,
     arrow_safe_dataframe,
     classification_metrics,
-    complete_target_columns,
+    target_columns_with_observations,
     csv_bytes,
     impute_with_backup,
     missing_column_summary,
@@ -105,6 +111,182 @@ def package_version(name: str) -> str:
         return "not installed"
 
 
+def application_source_fingerprint() -> str:
+    root = Path(__file__).resolve().parent
+    paths = [root / "app.py"] + sorted((root / "tabtester").rglob("*.py"))
+    vendored_sdm = root / "vendor" / "structured-data-models" / "sdm"
+    if vendored_sdm.is_dir():
+        paths += sorted(vendored_sdm.rglob("*.py"))
+    digest = hashlib.sha256()
+    for path in paths:
+        if not path.is_file():
+            continue
+        digest.update(str(path.relative_to(root)).encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def benchmark_run_settings_sections(
+    *,
+    run_started_utc: str,
+    run_completed_utc: str,
+    elapsed_seconds: float,
+    dataset_signature: str,
+    source_sha256: str,
+    source_name: str,
+    source_df: pd.DataFrame,
+    requested_encoding: str,
+    used_encoding: str,
+    delimiter_mode: str,
+    task: str,
+    benchmark_targets: Sequence[str],
+    excluded: Sequence[str],
+    selected_models: Sequence[str],
+    test_size: float,
+    random_state: int,
+    device: str,
+    n_trials: int,
+    time_budget: int,
+    tabicl_n_estimators: int,
+    tabicl_batch_size: int,
+    tabicl_kv_cache: bool | str,
+    tabicl_use_amp: bool | str,
+    tabicl_offload_mode: bool | str,
+    tabfm_checkpoint_path: str | None,
+    kumo_size: str,
+    kumo_n_estimators: int,
+    outputs: Sequence[Mapping[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    cuda_available = torch.cuda.is_available()
+    gpu_name = torch.cuda.get_device_name(0) if cuda_available else ""
+    bf16_supported = torch.cuda.is_bf16_supported() if cuda_available else False
+
+    sections: dict[str, dict[str, Any]] = {
+        "Run": {
+            "Started UTC": run_started_utc,
+            "Completed UTC": run_completed_utc,
+            "Elapsed seconds": f"{elapsed_seconds:.6f}",
+            "Application source SHA256": application_source_fingerprint(),
+        },
+        "Dataset": {
+            "Source file": source_name,
+            "Source file SHA256": source_sha256,
+            "Dataset signature": dataset_signature,
+            "Rows": len(source_df),
+            "Columns": len(source_df.columns),
+            "Column names": list(source_df.columns),
+            "Missing cells": int(source_df.isna().sum().sum()),
+            "Requested encoding": requested_encoding,
+            "Detected encoding": used_encoding,
+            "Delimiter mode": delimiter_mode,
+        },
+        "Benchmark": {
+            "Task": task,
+            "Target columns": list(benchmark_targets),
+            "Excluded columns": list(excluded),
+            "Selected models": list(selected_models),
+            "Train fraction": 1.0 - test_size,
+            "Test fraction": test_size,
+            "Random seed": random_state,
+            "Leakage guard": "All selected target columns excluded from every feature set",
+        },
+        "Foundation models": {
+            "Device": device,
+            "TabICLv2 estimators": tabicl_n_estimators,
+            "TabICLv2 batch size": tabicl_batch_size,
+            "TabICLv2 KV cache": tabicl_kv_cache,
+            "TabICLv2 AMP": tabicl_use_amp,
+            "TabICLv2 offload mode": tabicl_offload_mode,
+            "KumoTabular size": kumo_size,
+            "KumoTabular estimators": kumo_n_estimators,
+            "KumoTabular estimator batch size": 1,
+            "TabFM checkpoint": tabfm_checkpoint_path or "default Hugging Face checkpoint",
+        },
+        "AutoML and tuning": {
+            "Optuna trials": n_trials,
+            "AutoML time budget seconds": time_budget,
+        },
+        "Gaussian Process": {
+            "Selected": [name for name in selected_models if name == "GP (Generic Matern)"],
+            "Kernel": "ARD Matern-5/2",
+            "Feature encoding": "Dummy encoding + train-only median imputation + min-max scaling",
+            "Objective": "0.5 analytical observation-LOO NLL + 0.5 exact MLL NLL",
+            "Optimizer": "torch LBFGS",
+            "Max iterations": 150,
+            "Learning rate": 0.1,
+        },
+        "Environment": {
+            "Python": sys.version.split()[0],
+            "Platform": platform.platform(),
+            "torch": package_version("torch"),
+            "streamlit": package_version("streamlit"),
+            "pandas": package_version("pandas"),
+            "numpy": package_version("numpy"),
+            "scikit-learn": package_version("scikit-learn"),
+            "pyarrow": package_version("pyarrow"),
+            "tabicl": package_version("tabicl"),
+            "tabfm": package_version("tabfm"),
+            "structured-data-models": package_version("structured-data-models"),
+            "xgboost": package_version("xgboost"),
+            "lightgbm": package_version("lightgbm"),
+            "catboost": package_version("catboost"),
+            "optuna": package_version("optuna"),
+            "flaml": package_version("flaml"),
+            "autogluon.tabular": package_version("autogluon.tabular"),
+            "matplotlib": package_version("matplotlib"),
+            "altair": package_version("altair"),
+            "shap": package_version("shap"),
+            "scipy": package_version("scipy"),
+            "CUDA runtime": torch.version.cuda or "",
+            "CUDA available": cuda_available,
+            "GPU": gpu_name,
+            "BF16 supported": bf16_supported,
+            "HF_HUB_OFFLINE": os.getenv("HF_HUB_OFFLINE", "0"),
+            "HF_HOME": os.getenv("HF_HOME", ""),
+            "TABTESTER_MODEL_CACHE": os.getenv("TABTESTER_MODEL_CACHE", "/models"),
+        },
+    }
+
+    for order, output in enumerate(outputs, start=1):
+        target = str(output.get("target", f"target_{order}"))
+        sections[f"Target {order}: {target}"] = {
+            "Status": output.get("status", ""),
+            "Rows after target preparation": output.get("prepared_rows", ""),
+            "Rows dropped for missing target": output.get("dropped_target_rows", ""),
+            "Train rows": output.get("train_rows", ""),
+            "Test rows": output.get("test_rows", ""),
+            "Feature count": len(output.get("feature_columns", [])),
+            "Stratified split": output.get("stratified_split", False),
+            "Models requested": output.get("requested_models", 0),
+            "Models completed": output.get("completed_models", 0),
+        }
+
+    return sections
+
+
+def benchmark_signature(
+    task: str,
+    targets: Sequence[str],
+    excluded: Sequence[str],
+    selected_models: Sequence[str],
+    test_size: float,
+    config: BackendConfig,
+) -> str:
+    payload = "|".join(
+        [
+            task,
+            ",".join(targets),
+            ",".join(excluded),
+            ",".join(selected_models),
+            f"{test_size:.12g}",
+            repr(config),
+        ]
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
 def recommendation_signature(
     data_key: str,
     properties: Sequence[str],
@@ -140,6 +322,8 @@ def build_config(
     tabicl_use_amp: bool | str,
     tabicl_offload_mode: bool | str,
     tabfm_checkpoint_path: str | None,
+    kumo_size: str,
+    kumo_n_estimators: int,
 ) -> BackendConfig:
     return BackendConfig(
         task=task,
@@ -153,6 +337,8 @@ def build_config(
         tabicl_use_amp=tabicl_use_amp,
         tabicl_offload_mode=tabicl_offload_mode,
         tabfm_checkpoint_path=tabfm_checkpoint_path or None,
+        kumo_size=kumo_size,
+        kumo_n_estimators=kumo_n_estimators,
     )
 
 
@@ -179,6 +365,7 @@ def render_environment_status() -> None:
     st.text(f"Python packages: torch {package_version('torch')}")
     st.text(f"TabICL: {package_version('tabicl')}")
     st.text(f"TabFM: {package_version('tabfm')}")
+    st.text(f"SDM: {package_version('structured-data-models')}")
     st.text(f"CUDA runtime: {torch.version.cuda or 'None'}")
     st.text(f"CUDA available: {torch.cuda.is_available()}")
     offline = os.getenv("HF_HUB_OFFLINE", "0").strip() == "1"
@@ -264,6 +451,8 @@ def benchmark_overview(outputs: list[dict[str, Any]], task: str) -> pd.DataFrame
                 "Status": output.get("status", ""),
                 "Best model": best_model,
                 f"Best {metric}": best_score,
+                "Rows used": output.get("prepared_rows", ""),
+                "Missing target rows dropped": output.get("dropped_target_rows", ""),
                 "Models completed": output.get("completed_models", 0),
                 "Models requested": output.get("requested_models", 0),
                 "Errors": error_text,
@@ -297,6 +486,13 @@ def render_benchmark_target_result(
     status = str(output.get("status", ""))
     st.markdown(f"### Target: {target}")
     st.caption(f"Status: {status}")
+    prepared_rows = output.get("prepared_rows")
+    dropped_rows = output.get("dropped_target_rows")
+    if prepared_rows is not None and dropped_rows is not None:
+        st.caption(
+            f"Rows used for this target: {prepared_rows:,} | "
+            f"Rows dropped for missing target: {dropped_rows:,}"
+        )
 
     results_df = output.get("results")
     if not isinstance(results_df, pd.DataFrame) or results_df.empty:
@@ -361,6 +557,11 @@ def render_benchmark_results(
     outputs: list[dict[str, Any]],
     task: str,
     source_df: pd.DataFrame,
+    *,
+    archive_bytes: bytes | None = None,
+    archive_name: str | None = None,
+    run_settings: pd.DataFrame | None = None,
+    export_error: str = "",
 ) -> None:
     if not outputs:
         return
@@ -370,6 +571,27 @@ def render_benchmark_results(
     score_column = "Best R2" if task == "Regression" else "Best Accuracy"
     formatters = {score_column: "{:.4f}"}
     st.dataframe(overview.style.format(formatters, na_rep=""), hide_index=True, width="stretch")
+
+    if archive_bytes is not None and archive_name:
+        st.download_button(
+            "Download complete results (.zip)",
+            data=archive_bytes,
+            file_name=archive_name,
+            mime="application/zip",
+            type="primary",
+            width="stretch",
+            key="benchmark_complete_zip_download",
+        )
+        st.caption(
+            "Includes run_settings.csv, benchmark_summary.csv, failures.csv, and all benchmark CSV/PNG outputs. "
+            "The uploaded source CSV is not included."
+        )
+    elif export_error:
+        st.warning(f"Complete ZIP export could not be created: {export_error}")
+
+    if isinstance(run_settings, pd.DataFrame) and not run_settings.empty:
+        with st.expander("Run settings stored in ZIP", expanded=False):
+            st.dataframe(arrow_safe_dataframe(run_settings), hide_index=True, width="stretch")
 
     page_options = list(range(len(outputs)))
     if st.session_state.get("benchmark_result_page") not in page_options:
@@ -1293,8 +1515,7 @@ def main() -> None:
     st.title(APP_TITLE)
     st.caption("A lightweight workbench for comparing tabular foundation models and classical baselines.")
 
-    available_models = available_model_names()
-    available_foundation_models = foundation_model_names()
+    installed_model_set = set(available_model_names())
 
     with st.sidebar:
         render_environment_status()
@@ -1302,7 +1523,10 @@ def main() -> None:
         st.subheader("Benchmark settings")
         task = st.radio("Task type", ["Regression", "Classification"], index=0)
         all_models = registered_model_names()
+        available_models = available_model_names(task)
         available_model_set = set(available_models)
+        available_foundation_models = foundation_model_names(task)
+        regression_available_models = available_model_names("Regression")
         default_models = [name for name in ["TabICLv2", "XGBoost (Default)"] if name in available_model_set]
         if not default_models and available_models:
             default_models = available_models[:1]
@@ -1311,21 +1535,31 @@ def main() -> None:
         selected_models = []
         for model_name in all_models:
             toggle_key = f"benchmark_model_toggle::{model_name}"
-            is_available = model_name in available_model_set
+            is_installed = model_name in installed_model_set
+            task_supported = model_supports_task(model_name, task)
+            is_available = is_installed and task_supported
             if toggle_key not in st.session_state:
                 st.session_state[toggle_key] = model_name in default_models
             if not is_available:
                 st.session_state[toggle_key] = False
+            if not is_installed:
+                help_text = "Required backend is not installed in this environment."
+            elif not task_supported:
+                help_text = f"{model_name} does not support {task}."
+            elif model_name == "GP (Generic Matern)":
+                help_text = "Regression-only exact ARD Matern-5/2 GP; best suited to small and moderate datasets."
+            else:
+                help_text = None
             enabled = st.toggle(
                 model_name,
                 key=toggle_key,
                 disabled=not is_available,
-                help=None if is_available else "Required backend is not installed in this environment.",
+                help=help_text,
             )
             if enabled and is_available:
                 selected_models.append(model_name)
 
-        unavailable_models = [name for name in all_models if name not in available_model_set]
+        unavailable_models = [name for name in all_models if name not in installed_model_set]
         if unavailable_models:
             st.caption("Unavailable backends are shown disabled: " + ", ".join(unavailable_models))
 
@@ -1343,11 +1577,26 @@ def main() -> None:
 
         with st.expander("Foundation model settings", expanded=False):
             tabicl_n_estimators = st.slider("TabICLv2 estimators", 1, 16, 8, 1)
+            st.caption("SDM TabICLv2 shares the estimator count only. Batch, cache, AMP and offload controls below apply to native TabICLv2.")
             tabicl_batch_size = st.select_slider("TabICLv2 batch size", options=[1, 2, 4, 8, 16], value=4)
             kv_cache_label = st.selectbox("TabICLv2 KV cache", ["off", "repr", "kv"], index=0)
             tabicl_kv_cache: bool | str = False if kv_cache_label == "off" else kv_cache_label
             tabicl_use_amp = st.selectbox("TabICLv2 AMP", ["auto", True, False], index=0)
             tabicl_offload_mode = st.selectbox("TabICLv2 offload", ["auto", True, False], index=0)
+            if "KumoTabular" in available_models:
+                kumo_size = st.selectbox(
+                    "KumoTabular size",
+                    ["small", "medium", "large"],
+                    index=0,
+                    help=(
+                        "small is the default Tabtester profile. medium and large require their "
+                        "checkpoints to be prefetched before offline use."
+                    ),
+                )
+                kumo_n_estimators = st.slider("KumoTabular estimators", 1, 16, 8, 1)
+            else:
+                kumo_size = "small"
+                kumo_n_estimators = 8
             tabfm_checkpoint_path = st.text_input(
                 "TabFM local checkpoint path",
                 value="",
@@ -1369,6 +1618,7 @@ def main() -> None:
         return
 
     raw_train = train_file.getvalue()
+    source_sha256 = hashlib.sha256(raw_train).hexdigest()
     signature_payload = raw_train + f"\0{train_encoding}\0{train_delimiter}".encode("utf-8")
     dataset_signature = hashlib.sha256(signature_payload).hexdigest()
     try:
@@ -1394,11 +1644,13 @@ def main() -> None:
     st.subheader("Data preview")
     st.dataframe(arrow_safe_dataframe(df.head(100)), width="stretch")
 
-    target_candidates = complete_target_columns(df)
+    target_candidates = target_columns_with_observations(df)
     missing_targets = missing_column_summary(df)
     if not missing_targets.empty:
         st.warning(
-            f"{len(missing_targets)} column(s) contain missing values and are excluded from Target columns."
+            f"{len(missing_targets)} column(s) contain missing values. "
+            "Partially observed columns remain selectable as Target columns; rows missing the target "
+            "currently being evaluated are dropped only for that target. Entirely empty columns are not selectable."
         )
         st.dataframe(
             missing_targets.style.format({"Missing %": "{:.1f}%"}),
@@ -1407,7 +1659,7 @@ def main() -> None:
         )
 
     if not target_candidates:
-        st.error("No complete data column is available for Target columns.")
+        st.error("No column with observed values is available for Target columns.")
         return
 
     benchmark_targets = st.multiselect(
@@ -1415,8 +1667,9 @@ def main() -> None:
         target_candidates,
         default=[target_candidates[-1]],
         help=(
-            "Select one or more complete target columns. Every selected target is removed "
-            "from the feature set for every benchmark target."
+            "Select one or more target columns. For each target, rows where that target is missing are "
+            "dropped only for that benchmark. Every selected target is removed from the feature set for "
+            "every benchmark target."
         ),
     )
     if not benchmark_targets:
@@ -1442,6 +1695,8 @@ def main() -> None:
         tabicl_use_amp,
         tabicl_offload_mode,
         tabfm_checkpoint_path,
+        kumo_size,
+        kumo_n_estimators,
     )
     recommendation_config = build_config(
         "Regression",
@@ -1455,6 +1710,8 @@ def main() -> None:
         tabicl_use_amp,
         tabicl_offload_mode,
         tabfm_checkpoint_path,
+        kumo_size,
+        kumo_n_estimators,
     )
 
     tab_eval, tab_predict, tab_impute, tab_recommend = st.tabs(
@@ -1477,26 +1734,45 @@ def main() -> None:
             "When HF Hub is offline and checkpoints were prefetched into the persistent model cache, network download time is zero."
         )
         test_size = st.slider("Test fraction", 0.05, 0.5, DEFAULT_TEST_SIZE, 0.05)
+        current_benchmark_signature = benchmark_signature(
+            task,
+            benchmark_targets,
+            excluded,
+            selected_models,
+            test_size,
+            config,
+        )
 
-        if "TabICLv2" in selected_models and len(df) < 300:
-            st.warning(
-                "TabICLv2 was pretrained on datasets starting around 300 rows; smaller datasets "
-                "should be treated as an empirical test case."
-            )
+        if {"TabICLv2", "TabICLv2 (SDM)"}.intersection(selected_models):
+            small_targets = [
+                target
+                for target in benchmark_targets
+                if int(df[target].notna().sum()) < 300
+            ]
+            if small_targets:
+                st.warning(
+                    "TabICLv2 was pretrained on datasets starting around 300 rows; targets with fewer "
+                    "labeled rows should be treated as empirical test cases: "
+                    + ", ".join(small_targets)
+                )
         if "TabFM" in selected_models and len(df) > 100:
             st.info(
                 "TabFM uses a bounded context window and samples context rows when the training table "
                 "is larger than its configured context size."
             )
-        if task == "Classification" and "TabFM" in selected_models:
+        limited_class_models = [
+            name for name in ["TabFM", "KumoTabular"] if name in selected_models
+        ]
+        if task == "Classification" and limited_class_models:
             oversized_targets = [
                 target
                 for target in benchmark_targets
-                if df[target].nunique(dropna=False) > 10
+                if df[target].nunique(dropna=True) > 10
             ]
             if oversized_targets:
                 st.warning(
-                    "TabFM v1.0.0 supports at most 10 classes and may fail for: "
+                    ", ".join(limited_class_models)
+                    + " support at most 10 classes and may fail for: "
                     + ", ".join(oversized_targets)
                 )
 
@@ -1504,6 +1780,9 @@ def main() -> None:
             if not selected_models:
                 st.warning("Select at least one model.")
             elif validate_tabfm_use(selected_models, tabfm_ack, tabfm_checkpoint_path):
+                run_started_dt = datetime.now(timezone.utc)
+                run_started_utc = run_started_dt.isoformat(timespec="seconds")
+                run_perf_start = time.perf_counter()
                 outputs: list[dict[str, Any]] = []
                 total_steps = max(1, len(benchmark_targets) * len(selected_models))
                 progress = st.progress(0.0, text="Running benchmark...")
@@ -1575,15 +1854,17 @@ def main() -> None:
                                         probabilities=probabilities,
                                         classes=backend.class_labels(),
                                     )
-                                results.append(
-                                    {
-                                        "Model": model_name,
-                                        **metrics,
-                                        "Fit Time (s)": fit_time,
-                                        "Predict Time (s)": predict_time,
-                                        "Total Time (s)": fit_time + predict_time,
-                                    }
-                                )
+                                result_row = {
+                                    "Model": model_name,
+                                    **metrics,
+                                    "Fit Time (s)": fit_time,
+                                    "Predict Time (s)": predict_time,
+                                    "Total Time (s)": fit_time + predict_time,
+                                }
+                                final_loo_loss = getattr(backend, "final_loo_loss_", None)
+                                if final_loo_loss is not None:
+                                    result_row["LOO NLL (scaled)"] = float(final_loo_loss)
+                                results.append(result_row)
 
                                 if shap_image is None and backend.supports_shap:
                                     payload = backend.shap_payload(X_test)
@@ -1621,6 +1902,11 @@ def main() -> None:
                                 "y_test": np.asarray(y_test),
                                 "test_index": X_test.index.tolist(),
                                 "feature_columns": list(X_test.columns),
+                                "prepared_rows": len(X_target),
+                                "dropped_target_rows": len(df) - len(X_target),
+                                "train_rows": len(X_train),
+                                "test_rows": len(X_test),
+                                "stratified_split": stratify is not None,
                                 "completed_models": completed_models,
                                 "model_errors": model_errors,
                                 "shap_image": shap_image,
@@ -1639,10 +1925,14 @@ def main() -> None:
                     outputs.append(target_output)
                     st.session_state["benchmark_output"] = {
                         "dataset_signature": dataset_signature,
+                        "config_signature": current_benchmark_signature,
                         "targets": list(benchmark_targets),
                         "excluded": list(excluded),
                         "task": task,
                         "outputs": outputs.copy(),
+                        "archive_bytes": None,
+                        "archive_name": None,
+                        "run_settings": None,
                     }
                     live_overview.dataframe(
                         benchmark_overview(outputs, task),
@@ -1656,6 +1946,70 @@ def main() -> None:
                     if torch.cuda.is_available():
                         torch.cuda.empty_cache()
 
+                run_completed_dt = datetime.now(timezone.utc)
+                run_completed_utc = run_completed_dt.isoformat(timespec="seconds")
+                run_elapsed_seconds = time.perf_counter() - run_perf_start
+                run_settings = run_settings_frame(
+                    benchmark_run_settings_sections(
+                        run_started_utc=run_started_utc,
+                        run_completed_utc=run_completed_utc,
+                        elapsed_seconds=run_elapsed_seconds,
+                        dataset_signature=dataset_signature,
+                        source_sha256=source_sha256,
+                        source_name=getattr(train_file, "name", "uploaded.csv"),
+                        source_df=df,
+                        requested_encoding=train_encoding,
+                        used_encoding=used_encoding,
+                        delimiter_mode=train_delimiter,
+                        task=task,
+                        benchmark_targets=benchmark_targets,
+                        excluded=excluded,
+                        selected_models=selected_models,
+                        test_size=test_size,
+                        random_state=random_state,
+                        device=device,
+                        n_trials=n_trials,
+                        time_budget=time_budget,
+                        tabicl_n_estimators=tabicl_n_estimators,
+                        tabicl_batch_size=tabicl_batch_size,
+                        tabicl_kv_cache=tabicl_kv_cache,
+                        tabicl_use_amp=tabicl_use_amp,
+                        tabicl_offload_mode=tabicl_offload_mode,
+                        tabfm_checkpoint_path=tabfm_checkpoint_path,
+                        kumo_size=kumo_size,
+                        kumo_n_estimators=kumo_n_estimators,
+                        outputs=outputs,
+                    )
+                )
+                archive_name = (
+                    "tabtester_benchmark_"
+                    + run_completed_dt.strftime("%Y%m%d_%H%M%S_UTC")
+                    + ".zip"
+                )
+                archive_bytes: bytes | None = None
+                export_error = ""
+                try:
+                    archive_bytes = build_benchmark_zip(
+                        outputs,
+                        task,
+                        df,
+                        run_settings,
+                    )
+                except Exception as exc:
+                    export_error = str(exc)
+
+                st.session_state["benchmark_output"] = {
+                    "dataset_signature": dataset_signature,
+                    "config_signature": current_benchmark_signature,
+                    "targets": list(benchmark_targets),
+                    "excluded": list(excluded),
+                    "task": task,
+                    "outputs": outputs.copy(),
+                    "archive_bytes": archive_bytes,
+                    "archive_name": archive_name,
+                    "run_settings": run_settings,
+                    "export_error": export_error,
+                }
                 progress.empty()
                 live_overview.empty()
 
@@ -1666,8 +2020,17 @@ def main() -> None:
             and stored.get("targets") == list(benchmark_targets)
             and stored.get("excluded") == list(excluded)
             and stored.get("task") == task
+            and stored.get("config_signature") == current_benchmark_signature
         ):
-            render_benchmark_results(stored.get("outputs", []), task, df)
+            render_benchmark_results(
+                stored.get("outputs", []),
+                task,
+                df,
+                archive_bytes=stored.get("archive_bytes"),
+                archive_name=stored.get("archive_name"),
+                run_settings=stored.get("run_settings"),
+                export_error=stored.get("export_error", ""),
+            )
 
     with tab_predict:
         st.markdown("### Predict new rows")
@@ -1680,6 +2043,13 @@ def main() -> None:
             help="Prediction uses the same leakage-safe feature set as the benchmark.",
         )
         predict_model = st.selectbox("Prediction model", available_models, key="predict_model")
+        show_intervals = False
+        if task == "Regression" and predict_model in {"KumoTabular", "GP (Generic Matern)"}:
+            show_intervals = st.checkbox(
+                "Include median, predictive SD and 50%, 80%, 90% prediction intervals",
+                help="Central intervals for individual observations. Actual coverage can differ "
+                     "from nominal coverage. Kumo uses 999 quantiles. GP includes observation noise.",
+            )
         if predict_model == "TabFM":
             st.warning(TABFM_LICENSE_NOTICE)
 
@@ -1728,9 +2098,15 @@ def main() -> None:
                         backend = make_backend(predict_model, config)
                         with st.spinner(f"Fitting {predict_model} and predicting..."):
                             backend.fit(X_predict, y_predict)
-                            pred = np.asarray(backend.predict(new_features))
+                            dist = backend.predict_distribution(new_features) if show_intervals else None
+                            pred = dist["predicted"] if dist else np.asarray(backend.predict(new_features))
                         output = new_df.copy()
-                        output[f"Pred_{prediction_target}_{predict_model}"] = pred
+                        prefix = f"Pred_{prediction_target}_{predict_model}"
+                        output[prefix] = pred
+                        if dist:
+                            for name, values in dist.items():
+                                if name != "predicted":
+                                    output[f"{prefix}_{name}"] = values
                         st.dataframe(arrow_safe_dataframe(output.head(100)), width="stretch")
                         st.download_button(
                             "Download predictions",
@@ -1746,7 +2122,8 @@ def main() -> None:
     with tab_impute:
         st.markdown("### Missing target imputation")
         st.caption(
-            "Benchmark targets must be complete. Select a column with missing values here to impute it separately."
+            "Benchmark and prediction can use the observed rows without filling missing target values. "
+            "Use this tab only when you want to estimate and fill those missing target cells in an exported dataset."
         )
         impute_target_options = [
             str(column)
@@ -1826,7 +2203,7 @@ def main() -> None:
         render_recommendation_page(
             df,
             dataset_signature,
-            available_models,
+            regression_available_models,
             recommendation_config,
             random_state,
             default_properties=benchmark_targets,

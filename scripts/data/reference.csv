@@ -1,0 +1,36 @@
+dataset,target,model,report_R2,report_SD
+concrete,Strength,TabFM,0.975,0.027
+concrete,Slump,TabFM,0.320,0.194
+concrete,Flow,TabFM,0.408,0.184
+healthcare,charges,TabFM,0.877,0.016
+fiat,price,TabFM,0.867,0.003
+concrete,Strength,TabICLv2,0.986,0.007
+concrete,Slump,TabICLv2,0.305,0.326
+concrete,Flow,TabICLv2,0.456,0.203
+healthcare,charges,TabICLv2,0.873,0.012
+fiat,price,TabICLv2,0.863,0.001
+concrete,Strength,GP (Generic Matern),0.999,0.001
+concrete,Slump,GP (Generic Matern),0.258,0.232
+concrete,Flow,GP (Generic Matern),0.451,0.183
+healthcare,charges,GP (Generic Matern),0.868,0.018
+fiat,price,GP (Generic Matern),0.830,0.009
+concrete,Strength,XGBoost (Default),0.776,0.126
+concrete,Slump,XGBoost (Default),0.121,0.348
+concrete,Flow,XGBoost (Default),0.288,0.303
+healthcare,charges,XGBoost (Default),0.797,0.028
+fiat,price,XGBoost (Default),0.833,0.015
+concrete,Strength,XGBoost (Tuned),0.823,0.093
+concrete,Slump,XGBoost (Tuned),0.268,0.144
+concrete,Flow,XGBoost (Tuned),0.361,0.258
+healthcare,charges,XGBoost (Tuned),0.868,0.013
+fiat,price,XGBoost (Tuned),0.848,0.003
+concrete,Strength,LightGBM,0.779,0.047
+concrete,Slump,LightGBM,0.228,0.160
+concrete,Flow,LightGBM,0.398,0.180
+healthcare,charges,LightGBM,0.840,0.009
+fiat,price,LightGBM,0.838,0.007
+concrete,Strength,CatBoost,0.851,0.046
+concrete,Slump,CatBoost,0.210,0.207
+concrete,Flow,CatBoost,0.377,0.165
+healthcare,charges,CatBoost,0.848,0.013
+fiat,price,CatBoost,0.856,0.006
