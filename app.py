@@ -365,7 +365,7 @@ def render_environment_status() -> None:
     st.text(f"Python packages: torch {package_version('torch')}")
     st.text(f"TabICL: {package_version('tabicl')}")
     st.text(f"TabFM: {package_version('tabfm')}")
-    st.text(f"Kumo/SDM: {package_version('structured-data-models')}")
+    st.text(f"SDM: {package_version('structured-data-models')}")
     st.text(f"CUDA runtime: {torch.version.cuda or 'None'}")
     st.text(f"CUDA available: {torch.cuda.is_available()}")
     offline = os.getenv("HF_HUB_OFFLINE", "0").strip() == "1"
@@ -1577,6 +1577,7 @@ def main() -> None:
 
         with st.expander("Foundation model settings", expanded=False):
             tabicl_n_estimators = st.slider("TabICLv2 estimators", 1, 16, 8, 1)
+            st.caption("SDM TabICLv2 shares the estimator count only. Batch, cache, AMP and offload controls below apply to native TabICLv2.")
             tabicl_batch_size = st.select_slider("TabICLv2 batch size", options=[1, 2, 4, 8, 16], value=4)
             kv_cache_label = st.selectbox("TabICLv2 KV cache", ["off", "repr", "kv"], index=0)
             tabicl_kv_cache: bool | str = False if kv_cache_label == "off" else kv_cache_label
@@ -1742,7 +1743,7 @@ def main() -> None:
             config,
         )
 
-        if "TabICLv2" in selected_models:
+        if {"TabICLv2", "TabICLv2 (SDM)"}.intersection(selected_models):
             small_targets = [
                 target
                 for target in benchmark_targets
@@ -2042,6 +2043,13 @@ def main() -> None:
             help="Prediction uses the same leakage-safe feature set as the benchmark.",
         )
         predict_model = st.selectbox("Prediction model", available_models, key="predict_model")
+        show_intervals = False
+        if task == "Regression" and predict_model in {"KumoTabular", "GP (Generic Matern)"}:
+            show_intervals = st.checkbox(
+                "Include median, predictive SD and 50%, 80%, 90% prediction intervals",
+                help="Central intervals for individual observations. Actual coverage can differ "
+                     "from nominal coverage. Kumo uses 999 quantiles. GP includes observation noise.",
+            )
         if predict_model == "TabFM":
             st.warning(TABFM_LICENSE_NOTICE)
 
@@ -2090,9 +2098,15 @@ def main() -> None:
                         backend = make_backend(predict_model, config)
                         with st.spinner(f"Fitting {predict_model} and predicting..."):
                             backend.fit(X_predict, y_predict)
-                            pred = np.asarray(backend.predict(new_features))
+                            dist = backend.predict_distribution(new_features) if show_intervals else None
+                            pred = dist["predicted"] if dist else np.asarray(backend.predict(new_features))
                         output = new_df.copy()
-                        output[f"Pred_{prediction_target}_{predict_model}"] = pred
+                        prefix = f"Pred_{prediction_target}_{predict_model}"
+                        output[prefix] = pred
+                        if dist:
+                            for name, values in dist.items():
+                                if name != "predicted":
+                                    output[f"{prefix}_{name}"] = values
                         st.dataframe(arrow_safe_dataframe(output.head(100)), width="stretch")
                         st.download_button(
                             "Download predictions",

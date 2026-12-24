@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 import torch
 
+from ..uncertainty import normal_prediction
 from .base import BackendConfig, ModelBackend
 
 
@@ -177,6 +178,7 @@ class GenericMaternGPBackend(ModelBackend):
         with torch.no_grad():
             covariance = self.model.covariance(X_train)
             chol = torch.linalg.cholesky(covariance)
+            self._chol = chol
             return torch.cholesky_solve(y_scaled[:, None], chol).squeeze(-1)
 
     def predict(self, X: pd.DataFrame):
@@ -190,3 +192,18 @@ class GenericMaternGPBackend(ModelBackend):
                 prediction_batches.append(self.model.kernel(batch, self.X_train_) @ self._alpha_)
         mean_scaled = torch.cat(prediction_batches) if prediction_batches else torch.empty(0, dtype=torch.float64)
         return mean_scaled.cpu().numpy() * self.y_scale_ + self.y_mean_
+
+    def predict_distribution(self, X: pd.DataFrame):
+        mean = self.predict(X)
+        query = self.preprocessor.transform(X)
+        variances = []
+        with torch.no_grad():
+            # Stationary kernel diagonal plus learned observation noise, excluding jitter.
+            prior = (_positive(self.model.log_outputscale, 1e-4, 1e4)
+                     + _positive(self.model.log_noise, 1e-6, 1.0))
+            for batch in query.split(1024):
+                cross = self.model.kernel(self.X_train_, batch)
+                v = torch.linalg.solve_triangular(self._chol, cross, upper=False)
+                variances.append((prior - v.square().sum(dim=0)).clamp_min(0))
+        std = torch.cat(variances).sqrt().numpy() * self.y_scale_
+        return normal_prediction(mean, std)

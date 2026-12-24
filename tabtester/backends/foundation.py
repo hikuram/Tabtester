@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import torch
 
+from ..uncertainty import empirical_crps, quantile_prediction
 from .base import BackendConfig, ModelBackend
 
 
@@ -99,8 +100,7 @@ class TabICLv2Backend(ModelBackend):
         return self.model.predict_proba(X)
 
 
-class KumoTabularBackend(ModelBackend):
-    name = "KumoTabular"
+class _SDMBackend(ModelBackend):
     family = "foundation"
     supports_probability = True
 
@@ -115,16 +115,12 @@ class KumoTabularBackend(ModelBackend):
         self._last_predictions: np.ndarray | None = None
         self._last_probabilities: np.ndarray | None = None
 
-    def fit(self, X: pd.DataFrame, y: pd.Series) -> "KumoTabularBackend":
+    def fit(self, X: pd.DataFrame, y: pd.Series) -> "_SDMBackend":
         import sdm
 
-        if self.config.kumo_size not in {"small", "medium", "large"}:
-            raise ValueError("KumoTabular size must be one of: small, medium, large.")
-        if self.config.task == "Classification" and y.nunique(dropna=False) > 10:
-            raise ValueError("KumoTabular supports at most 10 classes.")
-
+        factory, options, estimators = self._model_spec(sdm, y)
         self._device = resolve_device(self.config.device)
-        self._feature_stypes = sdm.infer_stypes(X, _low_cardinality="infer")
+        self._feature_stypes = sdm.infer_stypes(X)
         unsupported = [
             name
             for name, stype in self._feature_stypes.items()
@@ -132,7 +128,7 @@ class KumoTabularBackend(ModelBackend):
         ]
         if unsupported:
             raise ValueError(
-                "KumoTabular currently accepts numeric and categorical feature columns in Tabtester. "
+                f"{self.name} currently accepts numeric and categorical feature columns in Tabtester. "
                 "Exclude or encode unsupported columns: " + ", ".join(map(str, unsupported))
             )
 
@@ -150,11 +146,7 @@ class KumoTabularBackend(ModelBackend):
         )
 
         task = "regression" if self.config.task == "Regression" else "classification"
-        self.model = sdm.models.KumoTabular(
-            task=task,
-            size=self.config.kumo_size,
-            device=self._device,
-        )
+        self.model = factory(task=task, device=self._device, **options)
         generator = torch.Generator(device=self._device).manual_seed(self.config.random_state)
         device_type = torch.device(self._device).type
         with torch.amp.autocast(
@@ -165,7 +157,7 @@ class KumoTabularBackend(ModelBackend):
             self.model.fit(
                 x=x_context,
                 y=y_context,
-                num_estimators=self.config.kumo_n_estimators,
+                num_estimators=estimators,
                 estimator_batch_size=1,
                 generator=generator,
             )
@@ -219,7 +211,7 @@ class KumoTabularBackend(ModelBackend):
         if any(label is None for label in labels):
             if len(self._sorted_classes) != len(output_columns):
                 raise RuntimeError(
-                    "KumoTabular returned a class layout that could not be aligned to the training labels."
+                    f"{self.name} returned a class layout that could not be aligned to the training labels."
                 )
             labels = list(self._sorted_classes)
         class_labels = np.asarray(labels)
@@ -230,6 +222,15 @@ class KumoTabularBackend(ModelBackend):
         self._last_predictions = np.asarray(predictions)
         self._last_probabilities = probabilities
         return self._last_predictions, self._last_probabilities
+
+    def predict_distribution(self, X: pd.DataFrame, *, observed=None):
+        if self.config.task != "Regression":
+            raise ValueError("Predictive intervals require regression.")
+        values = self._predict_output(X).numerical.float()
+        result = quantile_prediction(values)
+        if observed is not None:
+            result["crps"] = empirical_crps(values.detach().cpu().numpy(), observed)
+        return result
 
     def predict(self, X: pd.DataFrame):
         if self.config.task == "Classification":
@@ -248,3 +249,21 @@ class KumoTabularBackend(ModelBackend):
         if self.config.task != "Classification":
             return None
         return self._class_labels
+
+
+class KumoTabularBackend(_SDMBackend):
+    name = "KumoTabular"
+
+    def _model_spec(self, sdm, y):
+        if self.config.kumo_size not in {"small", "medium", "large"}:
+            raise ValueError("KumoTabular size must be one of: small, medium, large.")
+        if self.config.task == "Classification" and y.nunique(dropna=False) > 10:
+            raise ValueError("KumoTabular supports at most 10 classes.")
+        return sdm.models.KumoTabular, {"size": self.config.kumo_size}, self.config.kumo_n_estimators
+
+
+class SDMTabICLv2Backend(_SDMBackend):
+    name = "TabICLv2 (SDM)"
+
+    def _model_spec(self, sdm, y):
+        return sdm.models.TabICLv2, {}, self.config.tabicl_n_estimators

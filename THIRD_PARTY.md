@@ -41,3 +41,30 @@ XGBoost, LightGBM, CatBoost, Optuna, FLAML, SHAP, Streamlit, Altair, PyTorch, pa
 ## Noto CJK fonts
 
 When the Dockerfile build capability `ENABLE_JAPANESE_SUPPORT` is set to `1`, the image installs the distribution-provided Noto CJK font package so Matplotlib can render Japanese labels without depending on host fonts. The default build leaves this package out. The fonts remain subject to their upstream license and distribution package notices.
+
+## Concrete Slump Test
+
+scripts/data/slump_test.csv — I-Cheng Yeh, Concrete Slump Test,
+UCI Machine Learning Repository, https://doi.org/10.24432/C5FG7D .
+CC BY 4.0 https://creativecommons.org/licenses/by/4.0/ .
+CSV copy used for regression benchmarks. The No column is ignored during evaluation.
+
+## OpenML regression tasks
+
+OpenML tables curated by the TabArena team (https://tabarena.ai/).
+OpenML lists CC BY 4.0 for all four datasets (https://creativecommons.org/licenses/by/4.0/).
+The OpenML runner caches the original Parquet files and task splits on request. Attribution and upstream references:
+
+- Concrete Compressive Strength, https://openml.org/d/46917, https://openml.org/t/363625.
+  Yeh, I-C. "Modeling of strength of high-performance concrete using artificial neural networks."
+  Cement and Concrete Research 28.12 (1998), 1797–1808. https://doi.org/10.24432/C5PK67
+- QSAR Fish Toxicity, https://openml.org/d/46954, https://openml.org/t/363698.
+  Cassotti, Matteo, et al. "A similarity-based QSAR model for predicting acute toxicity towards
+  the fathead minnow (Pimephales promelas)." SAR and QSAR in Environmental Research 26.3 (2015),
+  217–243. https://doi.org/10.24432/C5JG7B
+- Superconductivity, https://openml.org/d/46961, https://openml.org/t/363705.
+  Hamidieh, Kam. "A data-driven statistical model for predicting the critical temperature of a
+  superconductor." Computational Materials Science 154 (2018), 346–354. https://doi.org/10.24432/C53P47
+- Airfoil Self-Noise, https://openml.org/d/46904, https://openml.org/t/363612.
+  Brooks, Thomas F., D. Stuart Pope, and Michael A. Marcolini. Airfoil self-noise and prediction.
+  No. L-16528 (1989). https://doi.org/10.24432/C5VW2C

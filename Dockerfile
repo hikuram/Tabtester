@@ -2,7 +2,7 @@ FROM nvcr.io/nvidia/pytorch:26.05-py3
 
 
 ARG ENABLE_JAPANESE_SUPPORT=0
-ARG STRUCTURED_DATA_MODELS_REF=main
+ARG STRUCTURED_DATA_MODELS_REF=v0.4.0
 
 LABEL org.opencontainers.image.title="Tabtester" \
       org.opencontainers.image.description="A Streamlit workbench for tabular model evaluation" \
@@ -60,7 +60,7 @@ PY
 COPY scripts ./scripts
 COPY app.py ./app.py
 COPY tabtester ./tabtester
-COPY LICENSE ./LICENSE
+COPY LICENSE THIRD_PARTY.md ./
 
 # Foundation-model weights are stored in the runtime model-cache volume.
 # Use the model-prefetch Compose service before offline execution.

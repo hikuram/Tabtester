@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 
 
-MODEL_SET_RAW = os.getenv("PREFETCH_FOUNDATION_MODELS", "tabicl,kumo").strip().lower()
+MODEL_SET_RAW = os.getenv("PREFETCH_FOUNDATION_MODELS", "tabicl,sdm_tabicl,kumo").strip().lower()
 KUMO_SIZES_RAW = os.getenv("KUMO_PREFETCH_SIZES", "small").strip().lower()
 ACCEPT_TABFM_LICENSE = os.getenv("ACCEPT_TABFM_LICENSE", "0").strip().lower() in {
     "1",
@@ -22,12 +22,12 @@ def _parse_model_set(value: str) -> set[str]:
     if value == "none":
         return set()
     if value == "all":
-        return {"tabicl", "kumo", "tabfm"}
+        return {"tabicl", "sdm_tabicl", "kumo", "tabfm"}
     models = {item.strip() for item in value.split(",") if item.strip()}
-    unknown = models - {"tabicl", "kumo", "tabfm"}
+    unknown = models - {"tabicl", "sdm_tabicl", "kumo", "tabfm"}
     if unknown:
         raise SystemExit(
-            "PREFETCH_FOUNDATION_MODELS must contain only tabicl, kumo, tabfm, "
+            "PREFETCH_FOUNDATION_MODELS must contain only tabicl, sdm_tabicl, kumo, tabfm, "
             "or use none/all. Unknown: " + ", ".join(sorted(unknown))
         )
     return models
@@ -112,6 +112,13 @@ def main() -> None:
         return
     if "tabicl" in models:
         warm_tabicl(DEVICE)
+    if "sdm_tabicl" in models:
+        import sdm
+
+        for task in ("regression", "classification"):
+            print(f"Caching SDM TabICLv2 {task} checkpoint...")
+            sdm.models.TabICLv2(task=task, device=DEVICE)
+            gc.collect()
     if "kumo" in models:
         warm_kumo(DEVICE, kumo_sizes)
     if "tabfm" in models:

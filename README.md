@@ -6,7 +6,7 @@ The project supports regression and classification, holdout benchmarking, predic
 
 ## Current backends
 
-- TabICLv2
+- TabICLv2 and TabICLv2 (SDM)
 - KumoTabular (NVIDIA Structured Data Models)
 - TabFM using the PyTorch backend
 - XGBoost
@@ -26,9 +26,22 @@ The GP uses the same target-specific train/test split as the other Benchmark mod
 
 The backend is available for Regression in Benchmark, Predict New Rows, and Recommend Candidates. It is disabled for Classification. Missing Target Imputation remains limited to foundation-model backends by design. Exact GP training scales cubically with the number of labeled rows, so this backend is not intended as the default choice for large datasets. Candidate prediction is processed in batches to limit peak memory use.
 
+## Prediction intervals and batch evaluation
+
+In **Predict New Rows**, select KumoTabular or GP for regression to export the predicted mean, median, standard deviation and central 50%, 80% and 90% prediction intervals.
+
+For repeatable comparisons outside Streamlit, see the [batch benchmarking guide](BENCHMARKS.md).
+
+- `python -m scripts.benchmark` compares models on the bundled Concrete Slump Test data and optional local CSVs. It supports learning curves, prediction intervals and paired comparisons of native and SDM TabICLv2.
+- `python -m scripts.benchmark_openml` downloads selected OpenML tasks on request, evaluates models on shared splits and compares ensemble sizes, interval scores and CRPS.
+
+Both runners can save a plan before fitting and resume interrupted runs. For arbitrary CSV layouts, use the Streamlit app.
+
+The two TabICLv2 implementations share the estimator count. Other native TabICL settings do not apply to SDM.
+
 ## KumoTabular
 
-Tabtester integrates NVIDIA `KumoTabular` through the `structured-data-models` API. The Kumo implementation is not vendored in this repository. During image build, pip installs it directly from the NVIDIA GitHub repository (`https://github.com/NVIDIA/structured-data-models`). The Dockerfile exposes `STRUCTURED_DATA_MODELS_REF` as a build argument; its default is `main`, and a commit or tag can be supplied when a reproducible pin is preferred. Pretrained Kumo weights are not included in the repository or application image; they are downloaded only by the model-prefetch service into the persistent model cache.
+Tabtester integrates NVIDIA `KumoTabular` through the `structured-data-models` API. The Kumo implementation is not vendored in this repository. During image build, pip installs it directly from the NVIDIA GitHub repository (`https://github.com/NVIDIA/structured-data-models`). The Dockerfile exposes `STRUCTURED_DATA_MODELS_REF` as a build argument; its default is `v0.4.0`, and a commit or tag can be supplied when a reproducible pin is preferred. Pretrained Kumo weights are not included in the repository or application image; they are downloaded only by the model-prefetch service into the persistent model cache.
 
 The UI exposes `small`, `medium`, and `large` Kumo variants plus the ensemble estimator count. Tabtester's default is `small` with 8 estimators; this keeps the first comparison close to the parameter scale of TabICLv2 and limits GPU memory pressure. The model supports regression and classification, with classification limited to at most 10 classes. Kumo's upstream preprocessing is used directly for numeric and categorical DataFrame columns. For regression, the backend returns the mean across Kumo's 999 predicted quantiles as the point prediction used by Tabtester metrics and Recommendation.
 
@@ -75,7 +88,7 @@ Requirements on the host:
 - NVIDIA Container Toolkit
 - NGC access for pulling `nvcr.io/nvidia/pytorch`
 
-Build the image, prefetch the default TabICLv2 checkpoints once, and start the app:
+Build the image, prefetch both TabICLv2 implementations and Kumo Small once, and start the app:
 
 ```bash
 docker compose build
@@ -83,7 +96,7 @@ docker compose run --rm model-prefetch
 docker compose up -d
 ```
 
-By default the image installs `structured-data-models` from the GitHub `main` branch. To pin a specific upstream revision, build with for example `docker compose build --build-arg STRUCTURED_DATA_MODELS_REF=<commit-or-tag>`.
+By default the image installs `structured-data-models` from the GitHub `v0.4.0` tag. To pin a specific upstream revision, build with for example `docker compose build --build-arg STRUCTURED_DATA_MODELS_REF=<commit-or-tag>`.
 
 The prefetch step writes model files into the persistent `model-cache` named volume. Rebuilding the image does not delete this volume.
 
@@ -117,9 +130,9 @@ The normal deployment profile is deliberately simple and reproducible.
 - host port `8501`
 - persistent `/models` cache volume
 - GPU reservation
-- offline network policy for the app service
+- Hugging Face offline mode for the app service
 - network-enabled model-prefetch service
-- default prefetch targets `tabicl,kumo`
+- default prefetch targets `tabicl,sdm_tabicl,kumo`
 - default Kumo prefetch size `small`
 - default TabFM prefetch license acknowledgement `0`
 
@@ -134,12 +147,12 @@ The application runs with Hugging Face offline mode enabled. The `model-prefetch
 The default `compose.yaml` contains:
 
 ```yaml
-PREFETCH_FOUNDATION_MODELS: "tabicl,kumo"
+PREFETCH_FOUNDATION_MODELS: "tabicl,sdm_tabicl,kumo"
 KUMO_PREFETCH_SIZES: "small"
 ACCEPT_TABFM_LICENSE: "0"
 ```
 
-The default prefetch downloads TabICLv2 plus the Kumo `small` regression and classification checkpoints. To use Kumo `medium` or `large` while the application remains offline, edit `KUMO_PREFETCH_SIZES` before running the prefetch service. It accepts one size, a comma-separated set such as `"small,medium"`, or `"all"`.
+The default prefetch downloads both TabICLv2 implementations’ checkpoints plus the Kumo `small` regression and classification checkpoints. To use Kumo `medium` or `large` while the application remains offline, edit `KUMO_PREFETCH_SIZES` before running the prefetch service. It accepts one size, a comma-separated set such as `"small,medium"`, or `"all"`.
 
 To prefetch TabFM as well, review its pretrained-weight license and then edit the fixed values in `compose.yaml` to:
 
@@ -149,7 +162,7 @@ KUMO_PREFETCH_SIZES: "small"
 ACCEPT_TABFM_LICENSE: "1"
 ```
 
-`PREFETCH_FOUNDATION_MODELS` also accepts a comma-separated subset of `tabicl`, `kumo`, and `tabfm`. Then run:
+`PREFETCH_FOUNDATION_MODELS` also accepts a comma-separated subset of `tabicl`, `sdm_tabicl`, `kumo`, and `tabfm`. Then run:
 
 ```bash
 docker compose run --rm model-prefetch
@@ -253,14 +266,20 @@ Tabtester/
 ├── tabtester/
 │   ├── plotting.py
 │   ├── export.py
+│   ├── uncertainty.py
 │   ├── utils.py
 │   ├── recommendation.py
 │   └── backends/
 │       ├── base.py
 │       ├── foundation.py
+│       ├── gaussian_process.py
 │       ├── registry.py
 │       └── traditional.py
 ├── scripts/
+│   ├── benchmark.py
+│   ├── benchmark_openml.py
+│   ├── openml_data.py
+│   ├── data/
 │   ├── check_gpu.py
 │   └── warmup_models.py
 ├── tests/
@@ -269,6 +288,7 @@ Tabtester/
 ├── requirements-ngc.txt
 ├── requirements.txt
 ├── requirements-autogluon.txt
+├── BENCHMARKS.md
 ├── THIRD_PARTY.md
 └── LICENSE
 ```

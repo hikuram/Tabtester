@@ -68,7 +68,7 @@ class KumoBackendTest(unittest.TestCase):
         module.models = types.SimpleNamespace(KumoTabular=_FakeKumo)
 
         def infer_stypes(frame: pd.DataFrame, **kwargs):
-            self.assertEqual(kwargs.get("_low_cardinality"), "infer")
+            self.assertEqual(kwargs, {})
             return {
                 column: ("numerical" if pd.api.types.is_numeric_dtype(frame[column]) else "categorical")
                 for column in frame.columns

@@ -3,8 +3,9 @@ altair>=5.5,<6
 torch>=2.12,<2.13
 tabicl==2.1.1
 tabfm[pytorch]==1.0.1
-structured-data-models @ git+https://github.com/NVIDIA/structured-data-models.git@main
+structured-data-models @ git+https://github.com/NVIDIA/structured-data-models.git@v0.4.0
 pandas>=2,<4
+pyarrow>=15
 scikit-learn>=1.6,<2
 numpy>=2,<2.5
 matplotlib>=3.9,<4
